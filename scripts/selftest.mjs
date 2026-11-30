@@ -29,10 +29,16 @@ function check(label, condition, detail) {
 /** A fake IncomingMessage over a JSON body. */
 function req(method, url, body) {
   const chunks = body === undefined ? [] : [Buffer.from(JSON.stringify(body))]
+  // A browser attaches Origin to everything except GET/HEAD, and the handler now
+  // refuses a state-changing request that arrives without one (a cross-origin
+  // form POST looks exactly like that). Tests are the panel's own caller, so they
+  // send what the panel would send.
+  const headers = { host: '127.0.0.1:4969' }
+  if (method !== 'GET' && method !== 'HEAD') headers.origin = 'http://127.0.0.1:4969'
   return {
     method,
     url,
-    headers: { host: '127.0.0.1:4969' },
+    headers,
     async *[Symbol.asyncIterator]() { for (const chunk of chunks) yield chunk },
   }
 }
@@ -398,12 +404,44 @@ console.log('\n[a restart retires the leftovers]')
 
 console.log('\n[cross-site refusal]')
 {
-  const response = res()
-  await handler(
-    { method: 'GET', url: '/kolors/state', headers: { host: '127.0.0.1:4969', origin: 'https://evil.example' }, async *[Symbol.asyncIterator]() {} },
-    response,
-  )
-  check('a foreign origin is refused', response.state.status === 403, response.state.status)
+  const call = async (method, url, headers) => {
+    const response = res()
+    await handler(
+      { method, url, headers, async *[Symbol.asyncIterator]() {} },
+      response,
+    )
+    return response
+  }
+
+  const foreign = await call('GET', '/kolors/state', { host: '127.0.0.1:4969', origin: 'https://evil.example' })
+  check('a foreign origin is refused', foreign.state.status === 403, foreign.state.status)
+
+  // A same-origin GET carries no Origin at all (the Fetch standard only adds it
+  // when the method is not GET/HEAD), so refusing a missing Origin outright
+  // would break every read the panel makes.
+  const bareGet = await call('GET', '/kolors/state', { host: '127.0.0.1:4969' })
+  check('a same-origin GET without an origin header still works', bareGet.state.status === 200, bareGet.state.status)
+
+  const bareHead = await call('HEAD', '/kolors/state', { host: '127.0.0.1:4969' })
+  // No route answers HEAD, so a 404 is the expected outcome — the assertion is
+  // only that it is not the guard's 403: a HEAD without an Origin must reach
+  // the router the same way a GET does.
+  check('a same-origin HEAD is not refused by the origin guard', bareHead.state.status !== 403, bareHead.state.status)
+
+  // A cross-origin page needs no CORS preflight for a form POST, so the body
+  // arrives with no Origin header. Every mutation route runs on this path;
+  // refusing it is the whole point of the check.
+  const barePost = await call('POST', '/kolors/settings', { host: '127.0.0.1:4969' })
+  check('a state-changing request without an origin header is refused', barePost.state.status === 403, barePost.state.status)
+
+  const samePost = await call('POST', '/kolors/settings', { host: '127.0.0.1:4969', origin: 'http://127.0.0.1:4969' })
+  check('a same-origin POST is allowed through', samePost.state.status !== 403, samePost.state.status)
+
+  const foreignPost = await call('POST', '/kolors/settings', { host: '127.0.0.1:4969', origin: 'https://evil.example' })
+  check('a foreign-origin POST is refused', foreignPost.state.status === 403, foreignPost.state.status)
+
+  const noHost = await call('GET', '/kolors/state', {})
+  check('a request without a Host header is refused', noHost.state.status === 403, noHost.state.status)
 }
 
 console.log('\n[plugin shape]')
@@ -487,7 +525,7 @@ console.log('\n[request body decoding]')
   const streamed = {
     method: 'POST',
     url: '/kolors/__echo-probe',
-    headers: { host: '127.0.0.1:4969' },
+    headers: { host: '127.0.0.1:4969', origin: 'http://127.0.0.1:4969' },
     async *[Symbol.asyncIterator]() {
       yield encoded.subarray(0, cut)
       yield encoded.subarray(cut)

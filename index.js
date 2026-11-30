@@ -1130,12 +1130,37 @@ async function revealFolder(target) {
 
 /* ------------------------------------------------------------------ routes */
 
-/** Reject cross-site callers: the panel is same-origin, a random page is not. */
+/**
+ * Reject cross-site callers: the panel is same-origin, a random page is not.
+ *
+ * A missing Origin is refused for anything that changes state. The first
+ * version read `origin === undefined` as "same origin, since a browser always
+ * sends one" — that was wrong, and wrong in the shape that matters:
+ *
+ * - `<form method="POST" action="http://127.0.0.1:PORT/kolors/...">` sends no
+ *   Origin at all, and every POST route runs, so any page the user happens to
+ *   open could rewrite settings, spend quota or delete pictures;
+ * - the same is true of a no-cors request from a document served on another
+ *   origin.
+ *
+ * GET and HEAD keep the old leniency, and that is not a hole: the Fetch
+ * standard only attaches Origin to requests whose method is neither GET nor
+ * HEAD, and a cross-origin `no-cors` GET cannot read the response, so leaving
+ * it open costs nothing while keeping the panel's own reads working — they are
+ * same-origin GETs and carry no Origin either.
+ *
+ * A token would be stronger than this check, but there is nothing here to
+ * compare one against: the process holds no session secret to hand the panel.
+ * Host is not usable as proof on its own — a DNS-rebinding attacker controls
+ * it — which is why a request that declares no origin at all is refused rather
+ * than assumed local.
+ */
 function originAllowed(req) {
   const host = req.headers.host
   if (typeof host !== 'string' || host === '') return false
+  const method = (req.method ?? 'GET').toUpperCase()
   const origin = req.headers.origin ?? req.headers.referer
-  if (origin === undefined) return true
+  if (origin === undefined) return method === 'GET' || method === 'HEAD'
   try {
     return new URL(origin).host === host
   } catch {
