@@ -1,5 +1,15 @@
 # dsh-kolors
 
+> **0.3.0 and earlier have a security flaw — upgrade to 0.3.1.**
+>
+> Those versions treated a missing `Origin` header as same-origin. Browsers deliberately omit that header on requests a cross-origin page can construct (form POST, `no-cors`), so any web page you happened to have open could reach this panel's local routes: `POST /kolors/settings` to rewrite settings, `POST /kolors/generate` to spend the day's quota, `POST /kolors/history/delete` to delete pictures.
+>
+> ```bash
+> dsh plugin add dsh-kolors@0.3.1
+> ```
+>
+> Fixed and measured in 0.3.1: a POST without `Origin` now answers 403, and the panel itself is unaffected. See the [v0.3.1 release notes](https://github.com/kit686/dsh-kolors/releases/tag/v0.3.1).
+
 Free image generation, built into the DeepSeek Harness sidebar. It runs the free `Kwai-Kolors/Kolors` model on SiliconFlow: no charge, no watermark, no model picker.
 
 Completely free: Kolors itself costs nothing and this plugin charges nothing. The only requirement is a SiliconFlow balance ≥ 0, which is the platform's gate rather than a fee.

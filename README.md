@@ -2,6 +2,16 @@
 
 [English](README.en.md)
 
+> **0.3.0 及更早版本存在安全问题，请升级到 0.3.1。**
+>
+> 那些版本的来源校验把「没有 `Origin` 头」当作同源放行。浏览器恰好不给跨站可以构造的请求（表单 POST、`no-cors`）加这个头，所以你在浏览器里随手打开的任何网页，都能调本地面板的 `POST /kolors/settings` 改设置、`POST /kolors/generate` 消耗当日额度、`POST /kolors/history/delete` 删图。
+>
+> ```bash
+> dsh plugin add dsh-kolors@0.3.1
+> ```
+>
+> 已在 0.3.1 修复并实测：不带 `Origin` 的 POST 现在返回 403，面板自身不受影响。详见 [v0.3.1 发布说明](https://github.com/kit686/dsh-kolors/releases/tag/v0.3.1)。
+
 免费生图，装在 DeepSeek Harness 侧栏里。直接用硅基流动免费的 `Kwai-Kolors/Kolors`，不收费、不加水印、不绑模型选择。
 
 完全免费：Kolors 本身不收费，插件也不收任何费用。唯一要求是硅基流动账户余额 ≥ 0（平台门槛，不是付费）。
