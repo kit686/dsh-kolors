@@ -2,15 +2,19 @@
 
 [English](README.en.md)
 
-> **0.3.0 及更早版本存在安全问题，请升级到 0.3.1。**
+> **请确认版本：0.3.0 有安全漏洞，0.3.1 会让面板不可用，都请用 0.3.2。**
 >
-> 那些版本的来源校验把「没有 `Origin` 头」当作同源放行。浏览器恰好不给跨站可以构造的请求（表单 POST、`no-cors`）加这个头，所以你在浏览器里随手打开的任何网页，都能调本地面板的 `POST /kolors/settings` 改设置、`POST /kolors/generate` 消耗当日额度、`POST /kolors/history/delete` 删图。
+> **0.3.0 及更早**：来源校验把「没有 `Origin` 头」当作同源放行。浏览器恰好不给跨站可以构造的请求（表单 POST、`no-cors`）加这个头，所以你在浏览器里随手打开的任何网页，都能调本地面板的 `POST /kolors/settings` 改设置、`POST /kolors/generate` 消耗当日额度、`POST /kolors/history/delete` 删图。
+>
+> **0.3.1**：修了上面这个问题，但修错了方向——它要求有副作用的请求必须带同源 `Origin`，而这个面板的 POST 根本不带 `Origin`（实测 `sec-fetch-mode: cors` 但 `origin`、`referer` 都缺失）。结果是加 Key、删 Key、出图一律报 `cross-site request refused`，面板不可用。
+>
+> **0.3.2** 两个问题都修好：改用自定义请求头 `x-dsh-kolors: 1` 做 CSRF 防护。跨站表单加不了自定义头，`no-cors` 加不了，`cors` 加头会触发本路由不答复的预检，浏览器直接不发请求。
 >
 > ```bash
-> dsh plugin add dsh-kolors@0.3.1
+> dsh plugin add dsh-kolors@0.3.2
 > ```
 >
-> 已在 0.3.1 修复并实测：不带 `Origin` 的 POST 现在返回 403，面板自身不受影响。详见 [v0.3.1 发布说明](https://github.com/kit686/dsh-kolors/releases/tag/v0.3.1)。
+> 实测：面板加删 Key、出图全部 200；跨站表单仍 403。详见 [Releases](https://github.com/kit686/dsh-kolors/releases)。
 
 免费生图，装在 DeepSeek Harness 侧栏里。直接用硅基流动免费的 `Kwai-Kolors/Kolors`，不收费、不加水印、不绑模型选择。
 

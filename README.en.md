@@ -1,14 +1,18 @@
 # dsh-kolors
 
-> **0.3.0 and earlier have a security flaw — upgrade to 0.3.1.**
+> **Check your version: 0.3.0 has a security flaw, 0.3.1 breaks the panel — use 0.3.2.**
 >
-> Those versions treated a missing `Origin` header as same-origin. Browsers deliberately omit that header on requests a cross-origin page can construct (form POST, `no-cors`), so any web page you happened to have open could reach this panel's local routes: `POST /kolors/settings` to rewrite settings, `POST /kolors/generate` to spend the day's quota, `POST /kolors/history/delete` to delete pictures.
+> **0.3.0 and earlier** treated a missing `Origin` header as same-origin. Browsers deliberately omit that header on requests a cross-origin page can construct (form POST, `no-cors`), so any web page you happened to have open could reach this panel's local routes: `POST /kolors/settings` to rewrite settings, `POST /kolors/generate` to spend the day's quota, `POST /kolors/history/delete` to delete pictures.
+>
+> **0.3.1** fixed that in the wrong direction: it required a same-origin `Origin` on state-changing requests, but this panel's POSTs carry no `Origin` at all (measured: `sec-fetch-mode: cors` with both `origin` and `referer` missing). Adding or removing a key and generating a picture all failed with `cross-site request refused`.
+>
+> **0.3.2** fixes both. It uses a custom request header, `x-dsh-kolors: 1`, as the CSRF defence: a cross-origin form cannot set custom headers, `no-cors` cannot either, and a `cors` request with one triggers a preflight this route never answers, so the browser never sends it.
 >
 > ```bash
-> dsh plugin add dsh-kolors@0.3.1
+> dsh plugin add dsh-kolors@0.3.2
 > ```
 >
-> Fixed and measured in 0.3.1: a POST without `Origin` now answers 403, and the panel itself is unaffected. See the [v0.3.1 release notes](https://github.com/kit686/dsh-kolors/releases/tag/v0.3.1).
+> Measured: adding/removing a key and generating all answer 200; a cross-origin form still gets 403. See [Releases](https://github.com/kit686/dsh-kolors/releases).
 
 Free image generation, built into the DeepSeek Harness sidebar. It runs the free `Kwai-Kolors/Kolors` model on SiliconFlow: no charge, no watermark, no model picker.
 
