@@ -553,7 +553,14 @@ window.__ModuleLoader__.load({
 
     async function api(path, init) {
       const response = await fetch(`/kolors${path}`, {
-        headers: { 'content-type': 'application/json' },
+        // The marker the Host requires on every state-changing call. It is a
+        // custom header on purpose: a cross-origin form or `no-cors` fetch
+        // cannot set one, and setting it cross-origin needs a preflight the
+        // Host never answers — so its presence is proof this is the panel.
+        // Origin cannot serve that role here: the POSTs this panel sends carry
+        // no Origin at all (measured), which is why requiring it locked the
+        // user out.
+        headers: { 'content-type': 'application/json', 'x-dsh-kolors': '1' },
         ...init,
       })
       const body = await response.json().catch(() => ({}))

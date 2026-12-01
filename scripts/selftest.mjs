@@ -29,12 +29,12 @@ function check(label, condition, detail) {
 /** A fake IncomingMessage over a JSON body. */
 function req(method, url, body) {
   const chunks = body === undefined ? [] : [Buffer.from(JSON.stringify(body))]
-  // A browser attaches Origin to everything except GET/HEAD, and the handler now
-  // refuses a state-changing request that arrives without one (a cross-origin
-  // form POST looks exactly like that). Tests are the panel's own caller, so they
-  // send what the panel would send.
-  const headers = { host: '127.0.0.1:4969' }
-  if (method !== 'GET' && method !== 'HEAD') headers.origin = 'http://127.0.0.1:4969'
+  // The panel's own caller: it sends the `x-dsh-kolors` marker on every call,
+  // and — measured against the real app — **no Origin at all**, not even on a
+  // POST. Modelling that here is the point: the fixture used to invent an
+  // Origin, which is precisely how the regression that locked the user out of
+  // their own panel passed this suite.
+  const headers = { host: '127.0.0.1:4969', 'x-dsh-kolors': '1' }
   return {
     method,
     url,
@@ -413,35 +413,53 @@ console.log('\n[cross-site refusal]')
     return response
   }
 
-  const foreign = await call('GET', '/kolors/state', { host: '127.0.0.1:4969', origin: 'https://evil.example' })
+  const HOST = '127.0.0.1:4969'
+
+  const foreign = await call('GET', '/kolors/state', { host: HOST, origin: 'https://evil.example' })
   check('a foreign origin is refused', foreign.state.status === 403, foreign.state.status)
 
-  // A same-origin GET carries no Origin at all (the Fetch standard only adds it
-  // when the method is not GET/HEAD), so refusing a missing Origin outright
-  // would break every read the panel makes.
-  const bareGet = await call('GET', '/kolors/state', { host: '127.0.0.1:4969' })
-  check('a same-origin GET without an origin header still works', bareGet.state.status === 200, bareGet.state.status)
+  const foreignReferer = await call('GET', '/kolors/state', { host: HOST, referer: 'https://evil.example/x' })
+  check('a foreign referer is refused', foreignReferer.state.status === 403, foreignReferer.state.status)
 
-  const bareHead = await call('HEAD', '/kolors/state', { host: '127.0.0.1:4969' })
-  // No route answers HEAD, so a 404 is the expected outcome — the assertion is
-  // only that it is not the guard's 403: a HEAD without an Origin must reach
-  // the router the same way a GET does.
-  check('a same-origin HEAD is not refused by the origin guard', bareHead.state.status !== 403, bareHead.state.status)
+  // Reads carry no marker and no Origin; they must still reach the router.
+  const bareGet = await call('GET', '/kolors/state', { host: HOST })
+  check('a GET with no origin and no marker still works', bareGet.state.status === 200, bareGet.state.status)
 
-  // A cross-origin page needs no CORS preflight for a form POST, so the body
-  // arrives with no Origin header. Every mutation route runs on this path;
-  // refusing it is the whole point of the check.
-  const barePost = await call('POST', '/kolors/settings', { host: '127.0.0.1:4969' })
-  check('a state-changing request without an origin header is refused', barePost.state.status === 403, barePost.state.status)
+  const bareHead = await call('HEAD', '/kolors/state', { host: HOST })
+  check('a HEAD is not refused by the guard', bareHead.state.status !== 403, bareHead.state.status)
 
-  const samePost = await call('POST', '/kolors/settings', { host: '127.0.0.1:4969', origin: 'http://127.0.0.1:4969' })
-  check('a same-origin POST is allowed through', samePost.state.status !== 403, samePost.state.status)
+  // The regression this block now exists to prevent, twice over:
+  //
+  // 1. The real panel's POST arrives with the marker and NO Origin — measured
+  //    against the running app. Rejecting that locked the user out of their own
+  //    panel (keys could not be added or removed, generation failed every time).
+  const panelPost = await call('POST', '/kolors/settings', { host: HOST, 'x-dsh-kolors': '1' })
+  check('a panel POST with the marker and no origin is allowed', panelPost.state.status !== 403, panelPost.state.status)
 
-  const foreignPost = await call('POST', '/kolors/settings', { host: '127.0.0.1:4969', origin: 'https://evil.example' })
-  check('a foreign-origin POST is refused', foreignPost.state.status === 403, foreignPost.state.status)
+  // 2. The attack the guard is for: a cross-origin form cannot set a custom
+  //    header, so its POST arrives with the body and no marker at all.
+  const barePost = await call('POST', '/kolors/settings', { host: HOST })
+  check('a state-changing request without the marker is refused', barePost.state.status === 403, barePost.state.status)
+
+  const wrongMarker = await call('POST', '/kolors/settings', { host: HOST, 'x-dsh-kolors': '0' })
+  check('a wrong marker value is refused', wrongMarker.state.status === 403, wrongMarker.state.status)
+
+  // Both present and disagreeing: the marker does not excuse a foreign origin.
+  const foreignMarked = await call('POST', '/kolors/settings', { host: HOST, origin: 'https://evil.example', 'x-dsh-kolors': '1' })
+  check('a foreign origin is refused even with the marker', foreignMarked.state.status === 403, foreignMarked.state.status)
+
+  const samePost = await call('POST', '/kolors/settings', { host: HOST, origin: `http://${HOST}`, 'x-dsh-kolors': '1' })
+  check('a same-origin POST with the marker is allowed', samePost.state.status !== 403, samePost.state.status)
+
+  const localhostMismatch = await call('POST', '/kolors/settings', { host: HOST, origin: 'http://localhost:4969', 'x-dsh-kolors': '1' })
+  check('an origin whose host differs from Host is refused', localhostMismatch.state.status === 403, localhostMismatch.state.status)
 
   const noHost = await call('GET', '/kolors/state', {})
   check('a request without a Host header is refused', noHost.state.status === 403, noHost.state.status)
+
+  // The client must actually send it, or the guard rejects the panel again.
+  const client = readFileSync(join(import.meta.dirname, '..', 'client.js'), 'utf8')
+  check('the client sends the marker', /'x-dsh-kolors':\s*'1'/.test(client))
 }
 
 console.log('\n[plugin shape]')
@@ -525,7 +543,7 @@ console.log('\n[request body decoding]')
   const streamed = {
     method: 'POST',
     url: '/kolors/__echo-probe',
-    headers: { host: '127.0.0.1:4969', origin: 'http://127.0.0.1:4969' },
+    headers: { host: '127.0.0.1:4969', 'x-dsh-kolors': '1' },
     async *[Symbol.asyncIterator]() {
       yield encoded.subarray(0, cut)
       yield encoded.subarray(cut)

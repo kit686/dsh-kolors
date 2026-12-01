@@ -1131,41 +1131,51 @@ async function revealFolder(target) {
 /* ------------------------------------------------------------------ routes */
 
 /**
- * Reject cross-site callers: the panel is same-origin, a random page is not.
+ * Reject cross-site callers.
  *
- * A missing Origin is refused for anything that changes state. The first
- * version read `origin === undefined` as "same origin, since a browser always
- * sends one" — that was wrong, and wrong in the shape that matters:
+ * The identifying token is a custom request header, not `Origin`. Measured, and
+ * the measurement overturned the first two attempts at this function:
  *
- * - `<form method="POST" action="http://127.0.0.1:PORT/kolors/...">` sends no
- *   Origin at all, and every POST route runs, so any page the user happens to
- *   open could rewrite settings, spend quota or delete pictures;
- * - the same is true of a no-cors request from a document served on another
- *   origin.
+ * - The panel runs inside the DSH app, and its POSTs arrive with
+ *   `sec-fetch-mode: cors` but **no `Origin` and no `Referer` at all**. That is
+ *   not a cross-site request being sneaky — it is the real caller, and any rule
+ *   that treats a missing Origin as hostile locks the user out of their own
+ *   panel: keys cannot be added or removed and generation fails on every press.
+ * - Requiring `Origin` on GET/HEAD as well broke the panel's own reads for the
+ *   mirror-image reason: same-origin GET carries no Origin either.
  *
- * GET and HEAD keep the old leniency, and that is not a hole: the Fetch
- * standard only attaches Origin to requests whose method is neither GET nor
- * HEAD, and a cross-origin `no-cors` GET cannot read the response, so leaving
- * it open costs nothing while keeping the panel's own reads working — they are
- * same-origin GETs and carry no Origin either.
+ * So the check is the standard CSRF defence instead — a header an attacker
+ * cannot set. A cross-origin `<form>` cannot add headers at all, `no-cors`
+ * fetch cannot either, and `cors` fetch with a custom header triggers a
+ * preflight that this route never answers, so the browser stops before the
+ * request is sent. Nothing about the calling page's origin has to be known,
+ * which is exactly what the missing-Origin case needed.
  *
- * A token would be stronger than this check, but there is nothing here to
- * compare one against: the process holds no session secret to hand the panel.
- * Host is not usable as proof on its own — a DNS-rebinding attacker controls
- * it — which is why a request that declares no origin at all is refused rather
- * than assumed local.
+ * GET and HEAD stay open because they cannot change state on their own; the
+ * `Origin` comparison is still applied when a caller does send one, so a
+ * foreign page that somehow reaches a mutating route is refused even if it
+ * guesses the header.
  */
+const CLIENT_HEADER = 'x-dsh-kolors'
+
 function originAllowed(req) {
   const host = req.headers.host
   if (typeof host !== 'string' || host === '') return false
   const method = (req.method ?? 'GET').toUpperCase()
+
+  // A caller that declares an origin must declare this one.
   const origin = req.headers.origin ?? req.headers.referer
-  if (origin === undefined) return method === 'GET' || method === 'HEAD'
-  try {
-    return new URL(origin).host === host
-  } catch {
-    return false
+  if (origin !== undefined) {
+    try {
+      if (new URL(origin).host !== host) return false
+    } catch {
+      return false
+    }
   }
+
+  // Reads cannot mutate; every other method must prove it is the panel.
+  if (method === 'GET' || method === 'HEAD') return true
+  return req.headers[CLIENT_HEADER] === '1'
 }
 
 /**
