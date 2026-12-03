@@ -462,6 +462,58 @@ console.log('\n[cross-site refusal]')
   check('the client sends the marker', /'x-dsh-kolors':\s*'1'/.test(client))
 }
 
+console.log('\n[host admission fence]')
+{
+  // The Host exposes its own /api fence as `connection.requestRejection`. That
+  // verdict is authoritative: it already combines the trusted-Host/Origin check,
+  // the browser login cookie and a live Peer, so the plugin must obey it before
+  // its own marker rule has any say.
+  const handlerWith = (connection) => {
+    const inner = createHandler({ get connection() { return connection } })
+    return async (method, url, headers) => {
+      const response = res()
+      await inner({ method, url, headers, async *[Symbol.asyncIterator]() {} }, response)
+      return response.state
+    }
+  }
+  const HOST = '127.0.0.1:4969'
+  const marker = { host: HOST, 'x-dsh-kolors': '1' }
+
+  // A fence that vouches for the request leaves the plugin's own rule in charge.
+  const permissive = { requestRejection() { return undefined } }
+  const allowed = await handlerWith(permissive)('POST', '/kolors/settings', marker)
+  check('a fence that passes lets a marked POST through', allowed.status === 200, allowed.status)
+
+  // A fence that refuses is obeyed even when the marker is present — it is the
+  // stronger signal, and second-guessing it is how the original bug happened.
+  const refusing = { requestRejection() { return 401 } }
+  const refused = await handlerWith(refusing)('POST', '/kolors/settings', marker)
+  check('a fence rejection wins over the marker', refused.status === 401, refused.status)
+
+  const refusingGet = await handlerWith(refusing)('GET', '/kolors/state', { host: HOST })
+  check('a fence rejection applies to reads too', refusingGet.status === 401, refusingGet.status)
+
+  // A fence that throws did not vouch for the request; failing closed keeps the
+  // route from opening up when the Host service misbehaves.
+  const throwing = { requestRejection() { throw new Error('boom') } }
+  const thrown = await handlerWith(throwing)('GET', '/kolors/state', { host: HOST })
+  check('a fence that throws fails closed', thrown.status === 403, thrown.status)
+
+  // Without the service (DSH 0.2.2, where it does not exist) the marker rule
+  // must still carry the route on its own — otherwise the plugin would be
+  // unusable there.
+  const absent = await handlerWith(undefined)('POST', '/kolors/settings', marker)
+  check('without the fence the marker still guards the route', absent.status === 200, absent.status)
+  const absentBare = await handlerWith(undefined)('POST', '/kolors/settings', { host: HOST })
+  check('without the fence an unmarked POST is still refused', absentBare.status === 403, absentBare.status)
+
+  // A service that exists but predates the method is treated as absent, not as
+  // a refusal, so an older Host cannot lock the panel out.
+  const methodless = {}
+  const noMethod = await handlerWith(methodless)('POST', '/kolors/settings', marker)
+  check('a fence without the method is treated as absent', noMethod.status === 200, noMethod.status)
+}
+
 console.log('\n[plugin shape]')
 {
   check('apply is a function', typeof apply === 'function')
@@ -470,9 +522,11 @@ console.log('\n[plugin shape]')
   const ctx = {
     inject(names, run) {
       const services = {}
-      for (const name of names) services[name] = name === 'webServer'
-        ? { register(route) { routes.push(route); return () => {} } }
-        : { register(definition) { tools.push(definition); return () => {} } }
+      for (const name of names) {
+        if (name === 'webServer') services[name] = { register(route) { routes.push(route); return () => {} } }
+        else if (name === 'connection') services[name] = { requestRejection() { return undefined } }
+        else services[name] = { register(definition) { tools.push(definition); return () => {} } }
+      }
       run({ ...services, effect(run) { return run() }, get() { return undefined } })
     },
   }

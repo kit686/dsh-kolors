@@ -1131,7 +1131,36 @@ async function revealFolder(target) {
 /* ------------------------------------------------------------------ routes */
 
 /**
- * Reject cross-site callers.
+ * Refuse a request the Host's own admission check rejects.
+ *
+ * DSH keeps a `/api` fence that combines three things this plugin cannot
+ * reproduce on its own: the trusted-Host/Origin check, the browser's login
+ * cookie, and a live Peer behind it. `connection.requestRejection` is that
+ * fence exposed for third-party routes, and asking it is strictly better than
+ * re-deriving any of it here — it is the same verdict DSH applies to itself.
+ *
+ * The API is new in 0.2.3, so `connection` is whatever `apply` managed to read;
+ * when it is absent this returns `undefined` and the marker check in
+ * `originAllowed` carries the route alone. That keeps the plugin loadable on
+ * 0.2.2, where injecting `connection` would be a hard, unsatisfiable dependency.
+ *
+ * Returns `undefined` when nothing rejected the request, or the status code the
+ * fence chose (401 / 403).
+ */
+function hostRejection(connection, req) {
+  if (connection === undefined || connection === null) return undefined
+  if (typeof connection.requestRejection !== 'function') return undefined
+  try {
+    return connection.requestRejection(req)
+  } catch {
+    // A fence that throws is a fence that did not vouch for the request.
+    return 403
+  }
+}
+
+/**
+ * Reject cross-site callers that got past the Host fence, or all of them when
+ * the fence is unavailable.
  *
  * The identifying token is a custom request header, not `Origin`. Measured, and
  * the measurement overturned the first two attempts at this function:
@@ -1292,9 +1321,20 @@ function sendFile(req, res, root, rawPath, mediaType = 'image/png') {
   stream.pipe(res)
 }
 
-/** The `/kolors` prefix handler: panel RPC plus the picture streams. */
-export function createHandler() {
+/**
+ * The `/kolors` prefix handler: panel RPC plus the picture streams.
+ *
+ * `options.connection` is read on every request rather than captured once: the
+ * Host fence may mount after this handler registers, and a captured `undefined`
+ * would silently leave the route on the marker check alone.
+ */
+export function createHandler(options = {}) {
   return async function kolorsHandler(req, res) {
+    const rejected = hostRejection(options.connection, req)
+    if (rejected !== undefined) {
+      sendJson(res, rejected, { ok: false, message: 'cross-site request refused' })
+      return
+    }
     if (!originAllowed(req)) {
       sendJson(res, 403, { ok: false, message: 'cross-site request refused' })
       return
@@ -1531,9 +1571,27 @@ export function apply(ctx) {
   // went looking. Runs before any route can serve a frame.
   retireFrames()
 
+  // `connection` carries DSH's own /api fence — trusted Host/Origin, the browser
+  // login cookie, and a live Peer — and asking it is better than re-deriving any
+  // of that here. It only exists from 0.2.3, though, and `inject` has no way to
+  // say "optional": every declared name becomes a hard dependency, so requiring
+  // it outright would stop the plugin loading on 0.2.2. The service is therefore
+  // read off the context when the runtime provides it and left undefined when it
+  // does not; `createHandler` falls back to the marker check in that case.
+  let hostConnection
+  ctx.inject(['connection'], (connCtx) => {
+    connCtx.effect(() => {
+      hostConnection = connCtx.connection
+      return () => { hostConnection = undefined }
+    }, 'dsh-kolors: host admission fence')
+  })
+
   ctx.inject(['webServer'], (webCtx) => {
     webCtx.effect(() => {
-      const handler = createHandler()
+      // `connection` is handed over through a getter, not a value: the effect that
+      // reads the Host fence may run before or after this one, and a snapshot
+      // taken here would pin whichever answer came first for the session.
+      const handler = createHandler({ get connection() { return hostConnection } })
       const unregister = webCtx.webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, handler })
       return () => unregister()
     }, 'dsh-kolors: /kolors routes')
